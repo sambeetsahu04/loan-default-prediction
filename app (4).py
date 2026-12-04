@@ -104,11 +104,17 @@ st.markdown(
 )
 
 # ---------------------------------------------------------
-# 2. LOAD MODEL & TRAINING DATASET
+# 2. LOAD MODEL & TRAINING DATASET (WITH IMPUTER PATCH)
 # ---------------------------------------------------------
 @st.cache_resource
 def load_model(path="loan_default_model.pkl"):
-    return joblib.load(path)
+    loaded = joblib.load(path)
+    steps = getattr(loaded, "named_steps", None) or dict(getattr(loaded, "steps", []))
+    imputer = steps.get("imputer")
+    if imputer is not None and not hasattr(imputer, "_fill_dtype"):
+        stats = getattr(imputer, "statistics_", None)
+        imputer._fill_dtype = stats.dtype if stats is not None else np.float64
+    return loaded
 
 
 @st.cache_data
@@ -216,7 +222,7 @@ def predict_probability(df):
     return model.predict_proba(df)[:, 1]
 
 
-@st.cache_data(show_spinner="Scoring evaluation dataset...")
+@st.cache_data(show_spinner="Scoring evaluation sample...")
 def compute_eval_predictions(_model, df, sample_size):
     clean = df.dropna(subset=[TARGET_COL]).copy()
     if sample_size and len(clean) > sample_size:
@@ -602,23 +608,23 @@ with tab2:
     with s1:
         st.markdown("**Credit Utilization Sensitivity**")
         st.plotly_chart(
-            plot_sensitivity("RevolvingUtilizationOfUnsecuredLines", np.linspace(0.0, 1.5, 45), "Credit Utilization Ratio", "#3b82f6"),
+            plot_sensitivity("RevolvingUtilizationOfUnsecuredLines", np.linspace(0.0, 1.5, 35), "Credit Utilization Ratio", "#3b82f6"),
             use_container_width=True,
         )
         st.markdown("**Monthly Income Sensitivity**")
         st.plotly_chart(
-            plot_sensitivity("MonthlyIncome", np.linspace(500, max(20000, income * 1.5), 45), "Monthly Income ($)", "#10b981"),
+            plot_sensitivity("MonthlyIncome", np.linspace(500, max(20000, income * 1.5), 35), "Monthly Income ($)", "#10b981"),
             use_container_width=True,
         )
     with s2:
         st.markdown("**Debt Ratio Sensitivity**")
         st.plotly_chart(
-            plot_sensitivity("DebtRatio", np.linspace(0.0, 2.0, 45), "Debt-to-Income Ratio", "#8b5cf6"),
+            plot_sensitivity("DebtRatio", np.linspace(0.0, 2.0, 35), "Debt-to-Income Ratio", "#8b5cf6"),
             use_container_width=True,
         )
         st.markdown("**Age Sensitivity**")
         st.plotly_chart(
-            plot_sensitivity("age", np.linspace(18, 85, 45), "Borrower Age (Years)", "#f97316"),
+            plot_sensitivity("age", np.linspace(18, 85, 35), "Borrower Age (Years)", "#f97316"),
             use_container_width=True,
         )
 
@@ -699,10 +705,9 @@ with tab3:
                 format_func=lambda f: FRIENDLY_NAMES[f],
                 label_visibility="collapsed",
             )
-            # Trim extreme top 2% outliers so cs-training.csv distributions stay readable
             eda_sample = train_df[[chosen_feat, TARGET_COL]].dropna()
-            if len(eda_sample) > 25000:
-                eda_sample = eda_sample.sample(25000, random_state=42)
+            if len(eda_sample) > 10000:
+                eda_sample = eda_sample.sample(10000, random_state=42)
             upper_cap = eda_sample[chosen_feat].quantile(0.98)
             eda_plot_df = eda_sample[eda_sample[chosen_feat] <= upper_cap].copy()
             eda_plot_df["Status"] = eda_plot_df[TARGET_COL].map({0: "No Default", 1: "Default"})
@@ -713,7 +718,7 @@ with tab3:
                 color="Status",
                 histnorm="probability density",
                 barmode="overlay",
-                nbins=40,
+                nbins=35,
                 opacity=0.62,
                 color_discrete_map={"No Default": "#3b82f6", "Default": "#ef4444"},
             )
@@ -792,7 +797,7 @@ with tab3:
         st.divider()
         st.markdown("**Feature Correlation Heatmap (Spearman Rank)**")
         corr_cols = [TARGET_COL] + FEATURE_ORDER
-        corr_sample = train_df[corr_cols].sample(min(30000, len(train_df)), random_state=42)
+        corr_sample = train_df[corr_cols].sample(min(10000, len(train_df)), random_state=42)
         corr_mat = corr_sample.corr(method="spearman")
         pretty_labels = ["Default Target"] + [FRIENDLY_NAMES[f] for f in FEATURE_ORDER]
         corr_mat.index = pretty_labels
@@ -818,9 +823,9 @@ with tab4:
         eval_header_l.subheader("Live Threshold-Aware Model Diagnostics")
         sample_choice = eval_header_r.selectbox(
             "Evaluation Sample Size",
-            options=[15000, 30000, 50000, len(train_df)],
+            options=[2000, 5000, 10000],
             index=0,
-            format_func=lambda n: f"All {n:,} rows" if n == len(train_df) else f"Stratified {n:,} rows (Fast)",
+            format_func=lambda n: f"Stratified {n:,} rows",
         )
 
         y_true, y_prob = compute_eval_predictions(model, train_df, sample_choice)
@@ -846,8 +851,7 @@ with tab4:
         ev1, ev2 = st.columns(2)
         with ev1:
             fpr, tpr, roc_thresh = roc_curve(y_true, y_prob)
-            # Downsample curve points for fast browser rendering
-            step = max(1, len(fpr) // 400)
+            step = max(1, len(fpr) // 300)
             idx_op = int(np.argmin(np.abs(roc_thresh - threshold)))
 
             roc_fig = go.Figure()
@@ -893,7 +897,7 @@ with tab4:
 
         with ev2:
             prec_curve, rec_curve, pr_thresh = precision_recall_curve(y_true, y_prob)
-            step_pr = max(1, len(rec_curve) // 400)
+            step_pr = max(1, len(rec_curve) // 300)
             idx_pr = int(np.argmin(np.abs(pr_thresh - threshold)))
 
             pr_fig = go.Figure()
@@ -966,7 +970,7 @@ with tab4:
                 color="Actual Outcome",
                 histnorm="probability density",
                 barmode="overlay",
-                nbins=45,
+                nbins=35,
                 opacity=0.62,
                 title="Predicted Score Separation by Actual Outcome",
                 color_discrete_map={"Actual Non-Default": "#22c55e", "Actual Default": "#ef4444"},
@@ -1036,7 +1040,7 @@ with tab5:
 
     b1, b2 = st.columns([2, 1])
     uploaded_file = b1.file_uploader("Upload Borrower CSV", type=["csv"])
-    sample_real = b2.button("🎲 Score 300 Random Real Borrowers", use_container_width=True)
+    sample_real = b2.button("🎲 Score 150 Random Real Borrowers", use_container_width=True)
 
     batch_df = None
     if uploaded_file is not None:
@@ -1048,7 +1052,7 @@ with tab5:
             batch_df = raw_df.copy()
     elif sample_real:
         if train_df is not None:
-            batch_df = train_df[FEATURE_ORDER].sample(min(300, len(train_df)), random_state=None).reset_index(drop=True)
+            batch_df = train_df[FEATURE_ORDER].sample(min(150, len(train_df)), random_state=None).reset_index(drop=True)
         else:
             st.warning("Dataset not found locally. Upload a CSV file above.")
 
@@ -1089,7 +1093,6 @@ with tab5:
             pie_fig.update_layout(paper_bgcolor="rgba(0,0,0,0)")
             st.plotly_chart(pie_fig, use_container_width=True)
 
-        # Clip extreme values for clean bubble plotting
         plot_batch = batch_df.copy()
         plot_batch["Util_Plot"] = plot_batch["RevolvingUtilizationOfUnsecuredLines"].clip(0, 1.5)
         plot_batch["Debt_Plot"] = plot_batch["DebtRatio"].clip(0, 2.0)
@@ -1118,4 +1121,4 @@ with tab5:
         )
 
 st.divider()
-st.caption("Disclaimer: Predictions are generated by a machine learning model for analytical demonstration and do not constitute real financial underwriting.")
+st.caption("Disclaimer: Predictions are generated by a machine learning model for analytical demonstration and do not constitute real financial underwriting.") machine learning model for analytical demonstration and do not constitute real financial underwriting.")
